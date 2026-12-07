@@ -735,12 +735,6 @@ Return ONLY JSON: {{"score": 1-4 or null, "confidence":"low|medium|high", "ratio
     return {"categories": categories, "strengths": strengths[:6], "improvements": improvements[:6], "overall_comments": "Each rubric category was assessed independently. Instructor review is required.", "transcript_language": "See detected language reported during transcription.", "grading_guide": {"path": str(GUIDE_PATH), "approved_guidelines_used": len(grading_guide.get("approved_guidelines", [])), "borderline_decisions_used": len(grading_guide.get("borderline_decisions", []))}}, visual_notes, alignment, speech_metrics
 st.title("Presentation Grader — Local AI")
 st.caption("Local processing · student video and transcript stay on this computer · application code checks for verified updates at startup")
-st.warning(
-    "This is an instructor-assistance tool, not an autonomous or validated grading authority. "
-    "It extracts timestamped acoustic features and tracks pose/hand landmarks throughout the video at a configurable sampling rate. "
-    "These measurements do not establish effective vocal delivery, eye contact, or strategic gesture use."
-)
-
 with st.sidebar:
     st.header("Local model settings")
     st.caption("Compact models are selected by default to reduce first-run downloads. Advanced models can be downloaded automatically when selected.")
