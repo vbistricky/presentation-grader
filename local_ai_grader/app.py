@@ -581,6 +581,8 @@ CATEGORY SCOPE — STRICT SEPARATION:
 - Apply this boundary to score rationale, evidence, positive observations, actionable feedback, limitations, and adjacent-level reasoning.
 {category_prompt_instructions(name)}
 SCORING CALIBRATION:
+- Level 4 is attainable when its defining behaviors in the official descriptor are demonstrably present. Do not reserve Level 4 for flawless, exceptional, or extraordinary presentations, and do not add requirements that the rubric does not state.
+- Distinguish Level 4 from Level 3 using the actual difference in their official descriptors for this category. Award Level 4 when the additional Level 4 characteristics are supported by the evidence; do not default to Level 3 merely because the presentation has minor imperfections or because evidence cannot verify an unrelated or unmeasurable feature. Conversely, do not award Level 4 when its defining characteristics are not supported.
 - Judge the overall performance in this category against the complete official level descriptions. Do not treat the rubric as a mechanical checklist or count isolated imperfections.
 - A descriptor saying a performance "may" include a behavior describes what can be consistent with that level; it is not an automatic score trigger. Explain why the observed behavior is representative or consequential enough to make that level the best fit.
 - Do not demand perfection for Level 3 or Level 4. Give credit when the evidence demonstrates the relevant level, while acknowledging specific limitations or imperfections proportionately.
