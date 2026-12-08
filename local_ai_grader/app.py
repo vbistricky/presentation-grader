@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import base64
+import gc
 import json
 import os
 import re
@@ -113,17 +114,20 @@ def save_grading_guide(data):
 def guide_prompt_context(guide):
     return json.dumps({"approved_guidelines": guide.get("approved_guidelines", []), "borderline_decisions": guide.get("borderline_decisions", [])}, ensure_ascii=False)[:12000]
 
-def ollama_chat(model: str, messages: list[dict], timeout: int = 900, num_ctx: int | None = None, num_predict: int | None = None) -> str:
-    """Call Ollama with bounded output to avoid wasting time on overlong generations."""
+def ollama_chat(model: str, messages: list[dict], timeout: int = 900, num_ctx: int | None = None, num_predict: int | None = None, keep_alive: int | str | None = None) -> str:
+    """Call Ollama with bounded output and optional model-lifetime control."""
     options = {"temperature": 0.1}
     if num_ctx is not None:
         options["num_ctx"] = num_ctx
     if num_predict is not None:
         options["num_predict"] = num_predict
     try:
+        payload = {"model": model, "messages": messages, "stream": False, "options": options}
+        if keep_alive is not None:
+            payload["keep_alive"] = keep_alive
         response = requests.post(
             "http://127.0.0.1:11434/api/chat",
-            json={"model": model, "messages": messages, "stream": False, "options": options},
+            json=payload,
             timeout=timeout,
         )
     except requests.RequestException as exc:
@@ -234,16 +238,23 @@ def get_whisper_model(model_size: str):
 
 def transcribe(audio_path: Path, model_size: str, progress_callback=None, duration: float = 0):
     model = get_whisper_model(model_size)
-    if progress_callback:
-        progress_callback(10, "Transcribing speech locally", "Speech model loaded; processing recognized segments…")
-    segments, info = model.transcribe(str(audio_path), beam_size=5, word_timestamps=False, vad_filter=True)
-    result = []
-    for seg in segments:
-        result.append({"start": round(seg.start, 2), "end": round(seg.end, 2), "text": seg.text.strip()})
-        if progress_callback and duration > 0:
-            fraction = min(1.0, max(0.0, seg.end / duration))
-            progress_callback(10 + 20 * fraction, "Transcribing speech locally", f"Processed approximately {fraction:.0%} of the recording")
-    return result, info.language, info.language_probability
+    try:
+        if progress_callback:
+            progress_callback(10, "Transcribing speech locally", "Speech model loaded; processing recognized segments…")
+        segments, info = model.transcribe(str(audio_path), beam_size=5, word_timestamps=False, vad_filter=True)
+        result = []
+        for seg in segments:
+            result.append({"start": round(seg.start, 2), "end": round(seg.end, 2), "text": seg.text.strip()})
+            if progress_callback and duration > 0:
+                fraction = min(1.0, max(0.0, seg.end / duration))
+                progress_callback(10 + 20 * fraction, "Transcribing speech locally", f"Processed approximately {fraction:.0%} of the recording")
+        return result, info.language, info.language_probability
+    finally:
+        # The Whisper model is only needed for transcription. Do not keep its
+        # weights resident while MediaPipe and Ollama perform later stages.
+        del model
+        get_whisper_model.clear()
+        gc.collect()
 
 def make_transcript(segments):
     return "\n".join(f"[{s['start']:.1f}-{s['end']:.1f}s] {s['text']}" for s in segments)
@@ -461,7 +472,7 @@ def compact_visual_tracking(tracking: dict) -> dict:
     return compact
 
 
-def nonverbal_evidence_profile(tracking: dict, images: list[dict], vision_notes: str) -> dict:
+def nonverbal_evidence_profile(tracking: dict, images_available: bool, vision_notes: str) -> dict:
     """Separate usable visual evidence from raw tracker sample counts.
 
     A sampled frame description can support a cautious assessment even when
@@ -477,7 +488,7 @@ def nonverbal_evidence_profile(tracking: dict, images: list[dict], vision_notes:
     detected_pose_samples = round(observations * max(0.0, min(100.0, pose_percent)) / 100.0)
 
     notes = str(vision_notes or "").strip()
-    notes_available = bool(images) and bool(notes) and notes != "No usable video frames were extracted."
+    notes_available = images_available and bool(notes) and notes != "No usable video frames were extracted."
     describes_person = bool(re.search(
         r"\b(?:speaker|presenter|person|individual|man|woman|body|torso|arms?|hands?|standing|seated|sitting|posture)\b",
         notes, re.I
@@ -505,6 +516,7 @@ def nonverbal_evidence_profile(tracking: dict, images: list[dict], vision_notes:
 
 def run_grading(text_model: str, vision_model: str, transcript: str, duration: float, segments: list[dict], images: list[dict], audio_metrics: dict, visual_tracking: dict, grading_guide: dict, progress_callback=None):
     visual_notes = "No usable video frames were extracted."
+    images_available = bool(images)
     if images:
         observations = []
         # Multi-image requests preserve each timestamp while cutting sequential
@@ -528,11 +540,19 @@ def run_grading(text_model: str, vision_model: str, transcript: str, duration: f
                 ),
                 "images": [image["base64"] for image in batch],
             }
-            observations.append(ollama_chat(vision_model, [msg], num_ctx=8192, num_predict=500))
+            # Unload the vision model after its final batch so it does not
+            # remain resident when the rubric reasoning model starts.
+            is_final_batch = offset + len(batch) >= len(images)
+            observations.append(ollama_chat(
+                vision_model, [msg], num_ctx=8192, num_predict=500,
+                keep_alive=0 if is_final_batch else None
+            ))
             if progress_callback:
                 done = min(len(images), offset + len(batch))
                 progress_callback(60 + 10 * done / max(1, len(images)), "Analyzing sampled video frames", f"Completed vision batch {offset // batch_size + 1} of {(len(images) + batch_size - 1) // batch_size}")
         visual_notes = "\n".join(observations)
+        # The encoded JPEGs are no longer needed once vision descriptions exist.
+        images.clear()
     if progress_callback:
         progress_callback(70, "Preparing rubric-specific evidence", "Audio, transcript, tracking, and visual evidence are ready.")
     speech_metrics = speech_statistics(segments, duration)
@@ -557,7 +577,7 @@ def run_grading(text_model: str, vision_model: str, transcript: str, duration: f
             evidence = {"acoustic_measurements": audio_metrics}
             has_evidence = bool(audio_metrics.get("segment_features")) or any(audio_metrics.get(k) is not None for k in ("pitch_median_hz", "pitch_10_to_90_range_semitones", "relative_intensity_median_db"))
         else:
-            visual_profile = nonverbal_evidence_profile(visual_tracking, images, visual_notes)
+            visual_profile = nonverbal_evidence_profile(visual_tracking, images_available, visual_notes)
             # Keep Nonverbal Communication strictly visual. Speech/acoustic
             # alignment is intentionally excluded from this category's payload.
             evidence = {
